@@ -4,11 +4,11 @@ using System.Windows.Forms;
 using System.IO;
 using System.Collections.Generic;
 
-sealed class MainForm : Form {
+sealed partial class MainForm : Form {
     readonly Store db;
     readonly Panel page=new Panel();
     readonly Color Ink=Color.FromArgb(22,43,52), Teal=Color.FromArgb(0,109,98), Muted=Color.FromArgb(77,99,112);
-    readonly Button[] nav=new Button[3];
+    readonly Button[] nav=new Button[4];
     readonly DateTime today;
     readonly bool sample;
     DateTime since,until;
@@ -19,9 +19,10 @@ sealed class MainForm : Form {
         MaximizeBox=false;BackColor=Color.FromArgb(243,247,247);StartPosition=FormStartPosition.CenterScreen;
         Panel head=new Panel{BackColor=Ink};Put(this,head,0,0,1060,80);
         LabelAt(head,"STEAK  /  DESK",28,21,230,32,16,true,Color.White);
-        string[] tabs={"메뉴 관리","주문 내역","매출 분석"};
-        for(int i=0;i<3;i++){
-            int idx=i;nav[i]=Btn(head,tabs[i],273+i*144,17,132,45,delegate{ShowTab(idx);});
+        string[] tabs={"메뉴 관리","주문 내역","매출 분석","예약 주문"};
+        int[] positions={0,2,3,1};
+        for(int i=0;i<tabs.Length;i++){
+            int idx=i;nav[i]=Btn(head,tabs[i],235+positions[i]*143,17,132,45,delegate{ShowTab(idx);});
         }
         LabelAt(head,demo?"샘플 매장":"내 매장",864,24,168,30,11,true,Color.White);
         Put(this,page,0,80,1060,600);
@@ -74,15 +75,16 @@ sealed class MainForm : Form {
         page.SuspendLayout();
         try{
             while(page.Controls.Count>0)page.Controls[0].Dispose();
-            for(int i=0;i<3;i++)nav[i].BackColor=idx==i?Teal:Ink;
-            LabelAt(page,new[]{"메뉴 관리","주문 내역","매출 분석"}[idx],27,17,290,47,21,true,Ink);
-            if(idx==0)Menus();else if(idx==1)Orders();else Sales();
+            for(int i=0;i<nav.Length;i++)nav[i].BackColor=idx==i?Teal:Ink;
+            LabelAt(page,new[]{"메뉴 관리","주문 내역","매출 분석","예약 주문"}[idx],27,17,290,47,21,true,Ink);
+            if(idx==0)Menus();else if(idx==1)Orders();else if(idx==2)Sales();else Reservations();
         }finally{page.ResumeLayout(true);}
     }
     void Menus(){
         var rows=db.Query("SELECT id,name,price FROM menu ORDER BY id");
         LabelAt(page,"등록된 메뉴  "+rows.Count+"종",32,65,420,28,11,false,Muted);
-        if(!sample && rows.Count==0)Btn(page,"예시 데이터 추가",826,25,202,44,delegate{db.Samples(today);ShowTab(0);});
+        if(!sample && rows.Count==0 && db.Query("SELECT id FROM orders UNION ALL SELECT id FROM reservations LIMIT 1").Count==0)
+            Btn(page,"예시 데이터 추가",826,25,202,44,delegate{db.Samples(DateTime.Today);ShowTab(0);});
         var grid=Grid(32,114,642,441,new[]{"번호","메뉴명","판매 가격"},new[]{16,54,30});
         foreach(var r in rows)grid.Rows.Add(r[0],r[1],Won(r[2]));
         grid.ClearSelection();
@@ -134,7 +136,7 @@ sealed class MainForm : Form {
         var save=Btn(p,"주문 등록",20,283,246,44,delegate{
             if(selected==0){
                 if(menu.SelectedIndex<0)throw new Exception("메뉴를 선택하세요.");
-                db.Order(int.Parse(menus[menu.SelectedIndex][0]),(int)qty.Value,done.Text,today);
+                db.Order(int.Parse(menus[menu.SelectedIndex][0]),(int)qty.Value,done.Text,BusinessDay);
             }else db.Revise(selected,(int)qty.Value,done.Text);
             ShowTab(1);
         });

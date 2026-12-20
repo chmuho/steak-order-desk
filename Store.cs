@@ -25,6 +25,7 @@ sealed class Store : IDisposable {
             Query("CREATE TABLE IF NOT EXISTS menu(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 10000000))");
             Query("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), doneness TEXT NOT NULL)");
             Query("CREATE INDEX IF NOT EXISTS orders_day ON orders(day)");
+            Query("CREATE TABLE IF NOT EXISTS reservations(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), doneness TEXT NOT NULL)");
         }catch{ Dispose();throw; }
     }
     public void Dispose(){if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}}
@@ -68,6 +69,28 @@ sealed class Store : IDisposable {
         Query("UPDATE orders SET quantity=?,doneness=? WHERE id=?",qty,doneness,id);
     }
     public static string DateKey(DateTime dt){return dt.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);}
+    public void Reserve(int id,int menuId,DateTime day,int count,string grill,DateTime today){
+        if(day.Date<today.Date || count<1 || count>99 || String.IsNullOrWhiteSpace(grill))
+            throw new ArgumentException("예약일과 수량, 굽기를 확인하세요.");
+        if(id==0)
+            Query("INSERT INTO reservations(day,name,price,quantity,doneness) SELECT ?,name,price,?,? FROM menu WHERE id=?",DateKey(day),count,grill,menuId);
+        else
+            Query("UPDATE reservations SET day=?,quantity=?,doneness=? WHERE id=?",DateKey(day),count,grill,id);
+        if(sqlite3_changes(db)!=1)throw new InvalidOperationException("메뉴 또는 예약을 다시 선택하세요.");
+    }
+    public void Cancel(int id){
+        Query("DELETE FROM reservations WHERE id=?",id);
+        if(sqlite3_changes(db)!=1)throw new InvalidOperationException("이미 처리된 예약입니다.");
+    }
+    public void Complete(int id,DateTime today){
+        Query("BEGIN IMMEDIATE");
+        try{
+            Query("INSERT INTO orders(day,name,price,quantity,doneness) SELECT ?,name,price,quantity,doneness FROM reservations WHERE id=? AND day<=?",DateKey(today),id,DateKey(today));
+            if(sqlite3_changes(db)!=1)throw new InvalidOperationException("예약일이 되지 않았거나 이미 처리된 예약입니다.");
+            Cancel(id);
+            Query("COMMIT");
+        }catch{Query("ROLLBACK");throw;}
+    }
     public List<string[]> Report(DateTime start,DateTime end,bool group){
         if(end.Date<start.Date)throw new ArgumentException("종료일이 시작일보다 빠릅니다.");
         string range=" FROM orders WHERE day BETWEEN ? AND ?";
@@ -76,7 +99,7 @@ sealed class Store : IDisposable {
         return Query(sql,DateKey(start),DateKey(end));
     }
     public void Samples(DateTime day){
-        if(Query("SELECT id FROM menu UNION ALL SELECT id FROM orders LIMIT 1").Count>0)
+        if(Query("SELECT id FROM menu UNION ALL SELECT id FROM orders UNION ALL SELECT id FROM reservations LIMIT 1").Count>0)
             throw new InvalidOperationException("예시는 빈 데이터베이스에서만 추가할 수 있습니다.");
         Query("BEGIN IMMEDIATE");
         try{
@@ -84,6 +107,9 @@ sealed class Store : IDisposable {
             int[] prices={39000,35000,32000,58000,42000};
             for(int i=0;i<5;i++)Menu(0,names[i],prices[i]);
             for(int i=0;i<12;i++) Order(1+i%5,1+(i%3==0?1:0),new[]{"미디엄","레어","미디엄 웰"}[i%3],day.AddDays(i/3-3));
+            Reserve(0,2,day,1,"미디엄 레어",day);
+            Reserve(0,4,day.AddDays(1),2,"미디엄",day);
+            Reserve(0,1,day.AddDays(2),2,"미디엄",day);
             Query("COMMIT");
         }catch{Query("ROLLBACK");throw;}
     }

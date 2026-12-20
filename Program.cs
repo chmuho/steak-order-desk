@@ -61,8 +61,40 @@ class Program {
         Click(ui,"조회");
         Check(Find<Label>(ui,"705,000원")!=null,"order revision reflected in sales UI");
     }
+    static void CheckReservations(DateTime day){
+        string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".db");
+        try{
+            using(var db=new Store(path)){
+                db.Menu(0,"안심",39000);
+                bool denied=false;
+                try{db.Reserve(0,1,day.AddDays(-1),1,"미디엄",day);}catch(ArgumentException){denied=true;}
+                Check(denied,"past date rejected");
+                db.Reserve(0,1,day.AddDays(2),2,"미디엄",day);
+                db.Reserve(0,1,day.AddDays(2),2,"미디엄",day);
+                Check(db.Query("SELECT DISTINCT id FROM reservations").Count==2,"same day, menu and quantity keep separate IDs");
+                Check(db.Report(day,day.AddDays(3),false)[0][1]=="0","pending reservations excluded");
+                denied=false;
+                try{db.Complete(1,day);}catch(InvalidOperationException){denied=true;}
+                Check(denied && db.Query("SELECT id FROM reservations").Count==2,"early completion rolled back");
+                db.Menu(1,"변경",47000);
+                db.Reserve(1,0,day.AddDays(1),3,"레어",day);
+                db.Cancel(2);
+            }
+            using(var db=new Store(path)){
+                var rows=db.Query("SELECT day,quantity,doneness FROM reservations");
+                Check(rows.Count==1 && rows[0][0]==Store.DateKey(day.AddDays(1)) && rows[0][1]=="3" && rows[0][2]=="레어","revision and cancellation persisted");
+                var done=day.AddDays(2);
+                db.Complete(1,done);
+                Check(db.Report(done,done,false)[0][1]=="117000" && db.Report(day,done.AddDays(-1),false)[0][1]=="0","original unit price on completion day");
+                bool denied=false;
+                try{db.Complete(1,done);}catch(InvalidOperationException){denied=true;}
+                Check(denied && db.Report(done,done,false)[0][0]=="1","duplicate completion prevented");
+            }
+        }finally{if(File.Exists(path))File.Delete(path);}
+    }
     static void Verify(){
         var day=new DateTime(2026,5,21);
+        CheckReservations(day);
         string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".db");
         try{
             using(var db=new Store(path)){
@@ -99,9 +131,14 @@ class Program {
                 ui.Opacity=0;
                 ui.Show();
                 Directory.CreateDirectory("docs");
-                for(int i=0;i<3;i++){
+                for(int i=0;i<4;i++){
                     ui.ShowTab(i);
                     Application.DoEvents();
+                    if(i==3){
+                        Find<DataGridView>(ui).Rows[2].Selected=true;
+                        Application.DoEvents();
+                        Check(Find<Label>(ui,"합계   78,000원")!=null && !Find<Button>(ui,"주문 완료").Enabled,"selected reservation and total");
+                    }
                     using(var bmp=new Bitmap(ui.ClientSize.Width,ui.ClientSize.Height)){
                         using(Graphics g=Graphics.FromImage(bmp)){
                             g.Clear(ui.BackColor);
@@ -112,11 +149,19 @@ class Program {
                                 }
                             }
                         }
-                        bmp.Save("docs/"+new[]{"menu","orders","sales"}[i]+".png");
+                        bmp.Save("docs/"+new[]{"menu","orders","sales","reservation"}[i]+".png");
                     }
                     Check(ui.Controls.Count==2,"render tab "+i);
                 }
                 VerifyEntry(ui,db,day);
+                Click(ui,"예약 주문");Click(ui,"›");Click(ui,"2");Click(ui,"+");Click(ui,"예약 등록");
+                Check(db.Query("SELECT id FROM reservations WHERE day='2026-06-02' AND quantity=2").Count==1,"calendar month and new reservation");
+                Find<DataGridView>(ui).Rows[0].Selected=true;
+                Click(ui,"+");
+                Check(!Find<Button>(ui,"변경 저장 필요").Enabled,"unsaved edit blocks completion");
+                Click(ui,"−");
+                Click(ui,"주문 완료");
+                Check(db.Report(day.AddDays(-6),day,false)[0][1]=="740000","complete due reservation through UI");
                 ui.Close();
             }
         }
