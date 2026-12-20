@@ -28,6 +28,39 @@ class Program {
         if(!ok)throw new Exception(label);
         Console.WriteLine("PASS "+label);
     }
+    static T Find<T>(Control root,string caption=null) where T:Control {
+        foreach(Control view in root.Controls){
+            if(view is T && (caption==null || view.Text==caption))return (T)view;
+            T inside=Find<T>(view,caption);
+            if(inside!=null)return inside;
+        }
+        return null;
+    }
+    static void Click(Form ui,string title){
+        var button=Find<Button>(ui,title);
+        if(button==null)throw new Exception("Button missing: "+title);
+        button.PerformClick();
+        Application.DoEvents();
+    }
+    static void VerifyEntry(MainForm ui,Store db,DateTime day){
+        Click(ui,"메뉴 관리");
+        Find<TextBox>(ui).Text="테스트 메뉴";
+        Find<NumericUpDown>(ui).Value=15000;
+        Click(ui,"새 메뉴 등록");
+        Click(ui,"주문 내역");
+        var menu=Find<ComboBox>(ui);
+        menu.SelectedItem="테스트 메뉴";
+        Find<NumericUpDown>(ui).Value=2;
+        Click(ui,"주문 등록");
+        Check(db.Report(day.AddDays(-6),day,false)[0][1]=="690000","add menu and order via UI");
+        var grid=Find<DataGridView>(ui);
+        grid.Rows[0].Selected=true;
+        Find<NumericUpDown>(ui).Value=3;
+        Click(ui,"주문 수정");
+        Click(ui,"매출 분석");
+        Click(ui,"조회");
+        Check(Find<Label>(ui,"705,000원")!=null,"order revision reflected in sales UI");
+    }
     static void Verify(){
         var day=new DateTime(2026,5,21);
         string path=Path.Combine(Path.GetTempPath(),Guid.NewGuid()+".db");
@@ -83,6 +116,7 @@ class Program {
                     }
                     Check(ui.Controls.Count==2,"render tab "+i);
                 }
+                VerifyEntry(ui,db,day);
                 ui.Close();
             }
         }
