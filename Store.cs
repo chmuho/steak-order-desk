@@ -1,0 +1,90 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
+using System.Globalization;
+
+// Windows 10/11 includes SQLite. No server instance or machine-specific MDF path.
+sealed class Store : IDisposable {
+    const string Lib="winsqlite3.dll";
+    const CallingConvention C=CallingConvention.Cdecl;
+    [DllImport(Lib, CallingConvention=C, CharSet=CharSet.Unicode, ExactSpelling=true)] static extern int sqlite3_open16(string file,out IntPtr db);
+    [DllImport(Lib, CallingConvention=C)] static extern int sqlite3_close(IntPtr db);
+    [DllImport(Lib, CallingConvention=C, CharSet=CharSet.Unicode, ExactSpelling=true)] static extern int sqlite3_prepare16_v2(IntPtr db,string sql,int size,out IntPtr stmt,IntPtr tail);
+    [DllImport(Lib, CallingConvention=C, CharSet=CharSet.Unicode, ExactSpelling=true)] static extern int sqlite3_bind_text16(IntPtr stmt,int i,string text,int size,IntPtr transient);
+    [DllImport(Lib, CallingConvention=C)] static extern int sqlite3_bind_int64(IntPtr stmt,int i,long value);
+    [DllImport(Lib, CallingConvention=C)] static extern int sqlite3_step(IntPtr stmt);
+    [DllImport(Lib, CallingConvention=C)] static extern int sqlite3_column_count(IntPtr stmt);
+    [DllImport(Lib, CallingConvention=C)] static extern IntPtr sqlite3_column_text16(IntPtr stmt,int i);
+    [DllImport(Lib, CallingConvention=C)] static extern int sqlite3_finalize(IntPtr stmt);
+    [DllImport(Lib, CallingConvention=C)] static extern int sqlite3_changes(IntPtr db);
+    IntPtr db;
+    public Store(string path){
+        if(sqlite3_open16(path,out db)!=0){ Dispose(); throw new Exception("데이터 파일을 열 수 없습니다."); }
+        try{
+            Query("PRAGMA busy_timeout=3000");
+            Query("CREATE TABLE IF NOT EXISTS menu(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 10000000))");
+            Query("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), doneness TEXT NOT NULL)");
+            Query("CREATE INDEX IF NOT EXISTS orders_day ON orders(day)");
+        }catch{ Dispose();throw; }
+    }
+    public void Dispose(){if(db!=IntPtr.Zero){sqlite3_close(db);db=IntPtr.Zero;}}
+    static void Check(int rc){
+        if(rc==19) throw new InvalidOperationException("이미 등록된 메뉴이거나 값이 허용 범위를 벗어났습니다.");
+        if(rc!=0) throw new InvalidOperationException("데이터 처리 오류 ("+rc+")");
+    }
+    public List<string[]> Query(string sql,params object[] args){
+        var rows=new List<string[]>();
+        IntPtr st;
+        Check(sqlite3_prepare16_v2(db,sql,-1,out st,IntPtr.Zero));
+        try{
+            for(int i=0;i<args.Length;i++){
+                string text=args[i] as string;
+                Check(text==null?sqlite3_bind_int64(st,i+1,Convert.ToInt64(args[i])):sqlite3_bind_text16(st,i+1,text,-1,new IntPtr(-1)));
+            }
+            int code;
+            while((code=sqlite3_step(st))==100){
+                string[] row=new string[sqlite3_column_count(st)];
+                for(int i=0;i<row.Length;i++)row[i]=Marshal.PtrToStringUni(sqlite3_column_text16(st,i))??"";
+                rows.Add(row);
+            }
+            if(code!=101) Check(code);
+            return rows;
+        }finally{sqlite3_finalize(st);}
+    }
+    public void Menu(int id,string name,int price){
+        name=name.Trim();
+        if(name.Length==0 || name.Length>28 || price<1 || price>10000000)
+            throw new ArgumentException("메뉴명은 1~28자, 가격은 1~10,000,000원으로 입력하세요.");
+        if(id==0)Query("INSERT INTO menu(name,price) VALUES(?,?)",name,price);
+        else Query("UPDATE menu SET name=?,price=? WHERE id=?",name,price,id);
+    }
+    public void Order(int menuId,int qty,string doneness,DateTime day){
+        if(qty<1 || qty>99 || String.IsNullOrWhiteSpace(doneness))throw new ArgumentException("수량과 굽기를 확인하세요.");
+        Query("INSERT INTO orders(day,name,price,quantity,doneness) SELECT ?,name,price,?,? FROM menu WHERE id=?",DateKey(day),qty,doneness,menuId);
+        if(sqlite3_changes(db)!=1)throw new InvalidOperationException("메뉴를 다시 선택하세요.");
+    }
+    public void Revise(int id,int qty,string doneness){
+        if(String.IsNullOrWhiteSpace(doneness))throw new ArgumentException("굽기를 선택하세요.");
+        Query("UPDATE orders SET quantity=?,doneness=? WHERE id=?",qty,doneness,id);
+    }
+    public static string DateKey(DateTime dt){return dt.ToString("yyyy-MM-dd",CultureInfo.InvariantCulture);}
+    public List<string[]> Report(DateTime start,DateTime end,bool group){
+        if(end.Date<start.Date)throw new ArgumentException("종료일이 시작일보다 빠릅니다.");
+        string range=" FROM orders WHERE day BETWEEN ? AND ?";
+        string sql=group?"SELECT name,COUNT(*),SUM(quantity),SUM(quantity*price)"+range+" GROUP BY name ORDER BY SUM(quantity*price) DESC,name"
+            :"SELECT COUNT(*),COALESCE(SUM(price*quantity),0),CAST(ROUND(COALESCE(AVG(price*quantity),0)) AS INTEGER)"+range;
+        return Query(sql,DateKey(start),DateKey(end));
+    }
+    public void Samples(DateTime day){
+        if(Query("SELECT id FROM menu UNION ALL SELECT id FROM orders LIMIT 1").Count>0)
+            throw new InvalidOperationException("예시는 빈 데이터베이스에서만 추가할 수 있습니다.");
+        Query("BEGIN IMMEDIATE");
+        try{
+            string[] names={"안심 스테이크","채끝 스테이크","등심 스테이크","티본 스테이크","살치살 스테이크"};
+            int[] prices={39000,35000,32000,58000,42000};
+            for(int i=0;i<5;i++)Menu(0,names[i],prices[i]);
+            for(int i=0;i<12;i++) Order(1+i%5,1+(i%3==0?1:0),new[]{"미디엄","레어","미디엄 웰"}[i%3],day.AddDays(i/3-3));
+            Query("COMMIT");
+        }catch{Query("ROLLBACK");throw;}
+    }
+}

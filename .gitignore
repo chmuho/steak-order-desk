@@ -1,0 +1,6 @@
+*.exe
+*.pdb
+*.db
+*.db-*
+*.sqlite*
+.vs/
