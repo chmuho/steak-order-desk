@@ -8,7 +8,7 @@ sealed partial class MainForm : Form {
     readonly Store db;
     readonly Panel page=new Panel();
     readonly Color Ink=Color.FromArgb(22,43,52), Teal=Color.FromArgb(0,109,98), Muted=Color.FromArgb(77,99,112);
-    readonly Button[] nav=new Button[4];
+    readonly Button[] nav=new Button[6];
     readonly DateTime today;
     readonly bool sample;
     DateTime since,until;
@@ -19,12 +19,12 @@ sealed partial class MainForm : Form {
         MaximizeBox=false;BackColor=Color.FromArgb(243,247,247);StartPosition=FormStartPosition.CenterScreen;
         Panel head=new Panel{BackColor=Ink};Put(this,head,0,0,1060,80);
         LabelAt(head,"STEAK  /  DESK",28,21,230,32,16,true,Color.White);
-        string[] tabs={"메뉴 관리","주문 내역","매출 분석","예약 주문"};
-        int[] positions={0,2,3,1};
+        string[] tabs={"메뉴 관리","주문 내역","매출 분석","예약 주문","사이드메뉴","연간 매출"};
+        int[] positions={0,3,4,1,2,5};
         for(int i=0;i<tabs.Length;i++){
-            int idx=i;nav[i]=Btn(head,tabs[i],235+positions[i]*143,17,132,45,delegate{ShowTab(idx);});
+            int idx=i;nav[i]=Btn(head,tabs[i],209+positions[i]*121,17,118,45,delegate{ShowTab(idx);});
         }
-        LabelAt(head,demo?"샘플 매장":"내 매장",864,24,168,30,11,true,Color.White);
+        LabelAt(head,demo?"샘플 매장":"내 매장",950,24,100,30,10,true,Color.White);
         Put(this,page,0,80,1060,600);
         ShowTab(0);
     }
@@ -76,8 +76,8 @@ sealed partial class MainForm : Form {
         try{
             while(page.Controls.Count>0)page.Controls[0].Dispose();
             for(int i=0;i<nav.Length;i++)nav[i].BackColor=idx==i?Teal:Ink;
-            LabelAt(page,new[]{"메뉴 관리","주문 내역","매출 분석","예약 주문"}[idx],27,17,290,47,21,true,Ink);
-            if(idx==0)Menus();else if(idx==1)Orders();else if(idx==2)Sales();else Reservations();
+            LabelAt(page,new[]{"메뉴 관리","주문 내역","매출 분석","예약 주문","사이드메뉴","연간 매출"}[idx],27,17,290,47,21,true,Ink);
+            if(idx==0)Menus();else if(idx==1)Orders();else if(idx==2)Sales();else if(idx==3)Reservations();else if(idx==4)Sides();else Yearly();
         }finally{page.ResumeLayout(true);}
     }
     void Menus(){
@@ -112,7 +112,7 @@ sealed partial class MainForm : Form {
     }
     void Orders(){
         var menus=db.Query("SELECT id,name,price FROM menu ORDER BY id");
-        var rows=db.Query("SELECT id,day,name,quantity,doneness,quantity*price,price FROM orders ORDER BY day DESC,id DESC");
+        var rows=db.Query("SELECT id,day,name,quantity,doneness,quantity*price+extra,price,extra FROM bills ORDER BY day DESC,id DESC");
         LabelAt(page,"전체 주문  "+rows.Count+"건    /    최근 주문부터 표시",32,65,560,27,11,false,Muted);
         var grid=Grid(32,114,687,452,new[]{"번호","주문일","메뉴","수량","굽기","금액"},new[]{10,18,26,10,17,19});
         foreach(var r in rows)grid.Rows.Add(r[0],r[1],r[2],r[3],r[4],Won(r[5]));
@@ -125,11 +125,11 @@ sealed partial class MainForm : Form {
         Field(p,"수량",158);
         var qty=new NumericUpDown{Font=Face(12,false),Minimum=1,Maximum=99};
         Put(p,qty,20,186,246,35);
-        int selected=0,original=0;
+        int selected=0,original=0,extra=0;
         var sum=LabelAt(p,"",18,224,262,46,16,true,Teal);
         Action refresh=delegate{
             int unit=selected>0?original:menu.SelectedIndex<0?0:int.Parse(menus[menu.SelectedIndex][2]);
-            sum.Text="합계   "+Won((unit*(int)qty.Value).ToString());
+            sum.Text="합계   "+Won((unit*(int)qty.Value+extra).ToString());
         };
         menu.SelectedIndexChanged+=delegate{refresh();};qty.ValueChanged+=delegate{refresh();};
         if(menus.Count>0)menu.SelectedIndex=0;else sum.Text="메뉴를 먼저 등록하세요";
@@ -142,13 +142,13 @@ sealed partial class MainForm : Form {
         });
         grid.SelectionChanged+=delegate{
             if(grid.SelectedRows.Count!=1)return;
-            var r=rows[grid.SelectedRows[0].Index];selected=int.Parse(r[0]);original=int.Parse(r[6]);
+            var r=rows[grid.SelectedRows[0].Index];selected=int.Parse(r[0]);original=int.Parse(r[6]);extra=int.Parse(r[7]);
             menu.Items.Clear();menu.Items.Add(r[2]);menu.SelectedIndex=0;menu.Enabled=false;
             qty.Value=int.Parse(r[3]);done.SelectedItem=r[4];save.Text="주문 수정";refresh();
         };
         Btn(p,"새 주문",20,338,118,42,delegate{ShowTab(1);});
         Btn(p,"선택 삭제",148,338,118,42,delegate{Remove("orders",selected);}).BackColor=Muted;
-        LabelAt(p,"목록 선택 시 수량과 굽기를 수정할 수 있습니다.",18,389,250,55,10,false,Muted);
+        LabelAt(p,"합계는 사이드메뉴를 포함합니다. 수량과 굽기는 메인에 적용됩니다.",18,389,250,55,10,false,Muted);
     }
     DateTimePicker Calendar(DateTime value,int x){
         var c=new DateTimePicker{Font=Face(11,false),Format=DateTimePickerFormat.Short,Value=value};

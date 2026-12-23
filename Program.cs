@@ -131,7 +131,11 @@ class Program {
                 ui.Opacity=0;
                 ui.Show();
                 Directory.CreateDirectory("docs");
-                for(int i=0;i<4;i++){
+                for(int i=0;i<6;i++){
+                    if(i==4)db.SaveSides(12,new[]{2,1,0,2,0});
+                    if(i==5){
+                        for(int month=1;month<day.Month;month++)db.Order(2,month+1,"미디엄",new DateTime(day.Year,month,1));
+                    }
                     ui.ShowTab(i);
                     Application.DoEvents();
                     if(i==3){
@@ -149,10 +153,23 @@ class Program {
                                 }
                             }
                         }
-                        bmp.Save("docs/"+new[]{"menu","orders","sales","reservation"}[i]+".png");
+                        bmp.Save("docs/"+new[]{"menu","orders","sales","reservation","sides","year"}[i]+".png");
                     }
                     Check(ui.Controls.Count==2,"render tab "+i);
                 }
+                Check(db.Query("SELECT extra FROM bills WHERE id=12")[0][0]=="16500","side total");
+                Check(db.Yearly(day.Year)[day.Month-1]==676500,"monthly total");
+                Check(db.Yearly(day.Year-1)[11]==0,"year boundary");
+                Check(db.Report(day.AddDays(-6),day,false)[0][0]=="12","no side double counting");
+                bool rollback=false;
+                try{db.SaveSides(12,new[]{0,0,0,100,0});}catch(ArgumentException){rollback=true;}
+                Check(rollback && db.Query("SELECT extra FROM bills WHERE id=12")[0][0]=="16500","invalid change rolled back");
+                ui.ShowTab(4);Find<NumericUpDown>(ui).Value=3;Click(ui,"사이드메뉴 저장");
+                Check(db.Query("SELECT extra FROM bills WHERE id=12")[0][0]=="18500","save side through UI");
+                db.SaveSides(12,new int[5]);
+                db.Query("DELETE FROM orders WHERE id>12");
+                Check(db.Query("SELECT COUNT(*) FROM sides")[0][0]=="0","clear sides");
+                ui.ShowTab(0);
                 VerifyEntry(ui,db,day);
                 Click(ui,"예약 주문");Click(ui,"›");Click(ui,"2");Click(ui,"+");Click(ui,"예약 등록");
                 Check(db.Query("SELECT id FROM reservations WHERE day='2026-06-02' AND quantity=2").Count==1,"calendar month and new reservation");

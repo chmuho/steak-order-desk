@@ -22,8 +22,11 @@ sealed class Store : IDisposable {
         if(sqlite3_open16(path,out db)!=0){ Dispose(); throw new Exception("데이터 파일을 열 수 없습니다."); }
         try{
             Query("PRAGMA busy_timeout=3000");
+            Query("PRAGMA foreign_keys=ON");
             Query("CREATE TABLE IF NOT EXISTS menu(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, price INTEGER NOT NULL CHECK(price BETWEEN 1 AND 10000000))");
             Query("CREATE TABLE IF NOT EXISTS orders(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), doneness TEXT NOT NULL)");
+            Query("CREATE TABLE IF NOT EXISTS sides(order_id INTEGER NOT NULL REFERENCES orders(id) ON DELETE CASCADE, name TEXT NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), price INTEGER NOT NULL, PRIMARY KEY(order_id,name))");
+            Query("CREATE TEMP VIEW bills AS SELECT o.*, COALESCE((SELECT SUM(s.quantity*s.price) FROM sides s WHERE s.order_id=o.id),0) AS extra FROM orders o");
             Query("CREATE INDEX IF NOT EXISTS orders_day ON orders(day)");
             Query("CREATE TABLE IF NOT EXISTS reservations(id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, name TEXT NOT NULL, price INTEGER NOT NULL, quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 99), doneness TEXT NOT NULL)");
         }catch{ Dispose();throw; }
@@ -91,11 +94,40 @@ sealed class Store : IDisposable {
             Query("COMMIT");
         }catch{Query("ROLLBACK");throw;}
     }
+    public static readonly string[] Sides={"식전 빵","양송이 수프","콜라","레몬에이드","아이스티"};
+    public static readonly int[] Prices={2000,4500,2500,4000,3500};
+    public void SaveSides(int id,int[] quantities){
+        if(quantities==null || quantities.Length!=Sides.Length)throw new ArgumentException("메뉴를 확인하세요.");
+        Query("BEGIN IMMEDIATE");
+        try{
+            if(Query("SELECT id FROM orders WHERE id=?",id).Count==0)throw new InvalidOperationException("주문을 찾을 수 없습니다.");
+            for(int i=0;i<Sides.Length;i++){
+                int qty=quantities[i];
+                if(qty<0 || qty>99)throw new ArgumentException("수량은 0~99만 가능합니다.");
+                if(qty==0)Query("DELETE FROM sides WHERE order_id=? AND name=?",id,Sides[i]);
+                else {
+                    Query("INSERT OR IGNORE INTO sides(order_id,name,quantity,price) VALUES(?,?,?,?)",id,Sides[i],qty,Prices[i]);
+                    Query("UPDATE sides SET quantity=? WHERE order_id=? AND name=?",qty,id,Sides[i]);
+                }
+            }
+            Query("COMMIT");
+        }catch{Query("ROLLBACK");throw;}
+    }
+    public long[] Yearly(int year){
+        var totals=new long[12];
+        var start=new DateTime(year,1,1);
+        foreach(var r in Query("SELECT substr(day,6,2),SUM(price*quantity+extra) FROM bills WHERE day>=? AND day<? GROUP BY substr(day,6,2)",DateKey(start),DateKey(start.AddYears(1))))
+            totals[int.Parse(r[0])-1]=long.Parse(r[1]);
+        return totals;
+    }
     public List<string[]> Report(DateTime start,DateTime end,bool group){
         if(end.Date<start.Date)throw new ArgumentException("종료일이 시작일보다 빠릅니다.");
-        string range=" FROM orders WHERE day BETWEEN ? AND ?";
-        string sql=group?"SELECT name,COUNT(*),SUM(quantity),SUM(quantity*price)"+range+" GROUP BY name ORDER BY SUM(quantity*price) DESC,name"
-            :"SELECT COUNT(*),COALESCE(SUM(price*quantity),0),CAST(ROUND(COALESCE(AVG(price*quantity),0)) AS INTEGER)"+range;
+        string sql=group?
+            "SELECT name,COUNT(*),SUM(quantity),SUM(quantity*price) FROM ("+
+            "SELECT day,name,quantity,price FROM orders UNION ALL "+
+            "SELECT o.day,'[사이드] '||s.name,s.quantity,s.price FROM sides s JOIN orders o ON o.id=s.order_id"+
+            ") WHERE day BETWEEN ? AND ? GROUP BY name ORDER BY 4 DESC,name":
+            "SELECT COUNT(*),COALESCE(SUM(price*quantity+extra),0),CAST(ROUND(COALESCE(AVG(price*quantity+extra),0)) AS INTEGER) FROM bills WHERE day BETWEEN ? AND ?";
         return Query(sql,DateKey(start),DateKey(end));
     }
     public void Samples(DateTime day){
